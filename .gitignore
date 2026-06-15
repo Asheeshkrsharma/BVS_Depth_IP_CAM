@@ -1,0 +1,76 @@
+# Visual Studio files
+.vs/
+*.VC.db
+*.VC.VC.opendb
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.cache
+*.opensdf
+*.sdf
+*.ipch/
+*.pch
+*.obj
+*.ipdb
+*.pdb
+*.ilk
+*.ids
+*.psess
+*.vsp
+*.vspx
+*.tlog
+*.log
+*.lastbuildstate
+*.ncb
+*.dbmdl
+*.VC.opendb
+*.opensdf
+
+# Build artifacts
+Debug/
+Release/
+x64/
+build/
+out/
+*.exe
+*.dll
+*.lib
+*.exp
+*.app
+*.o
+*.a
+*.so
+*.dylib
+
+# OS generated files
+.DS_Store
+Thumbs.db
+*.stackdump
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyd
+*.pyo
+*.pym
+*.pyw
+*.pyz
+.Python
+env/
+venv/
+ENV/
+.venv/
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# Misc
+*.swp
+*~
+*.tmp
+*.bak
+*.cache
+
+# Ignore nested sparse-to-dense data/pretrained directory contents via local subfolder rules

@@ -1,0 +1,447 @@
+#pragma once
+#pragma comment(lib, "Open3D.lib")
+
+#include <k4a/k4a.h>
+#include <iostream>
+#include <string>
+#include "types.h"
+#include <vector>
+#include <mutex>
+#include <barrier>
+#include <windows.h>
+#include "cJSON.h"
+#include "linmath.h"
+#include "ConfigParser.h"
+
+#include <open3d/geometry/RGBDImage.h>
+#include <open3d/camera/PinholeCameraIntrinsic.h>
+#include <open3d/geometry/PointCloud.h>
+#include <open3d/geometry/Image.h>
+#include <opencv2/opencv.hpp>
+
+struct K4aImageDeleter {
+	void operator()(k4a_image_t image) const {
+		if (image != nullptr) {
+			k4a_image_release(image);
+		}
+	}
+};
+
+// Helper function to create a shared_ptr for k4a_image_t
+K4aImagePtr make_k4a_image_ptr(k4a_image_t image) {
+	return K4aImagePtr(image, K4aImageDeleter());
+}
+
+void ConvertBGRAToRGB(open3d::geometry::Image& bgra, open3d::geometry::Image& rgb) {
+	for (int v = 0; v < bgra.height_; ++v) {
+		for (int u = 0; u < bgra.width_; ++u) {
+			for (int c = 0; c < 3; ++c) {
+				*rgb.PointerAt<uint8_t>(u, v, c) =
+					*bgra.PointerAt<uint8_t>(u, v, 2 - c);
+			}
+		}
+	}
+}
+
+std::shared_ptr<open3d::geometry::Image> CreateOpen3DImageFromK4AImage(k4a_image_t k4a_image, bool is_depth) {
+	// Get image dimensions
+	int width = k4a_image_get_width_pixels(k4a_image);
+	int height = k4a_image_get_height_pixels(k4a_image);
+
+	// Get the image buffer
+	uint8_t* buffer = k4a_image_get_buffer(k4a_image);
+
+	// Create an Open3D image
+	auto image = std::make_shared<open3d::geometry::Image>();
+
+	if (is_depth) {
+		// Depth image: 1 channel, 2 bytes per channel (uint16_t)
+		image->Prepare(width, height, 1, sizeof(uint16_t));
+		memcpy(image->data_.data(), buffer, k4a_image_get_size(k4a_image));
+	}
+	else {
+		// Color image: 4 channels, 1 byte per channel (uint8_t)
+		image->Prepare(width, height, 3, sizeof(uint8_t));
+		// The image is actually in K4A_IMAGE_FORMAT_COLOR_BGRA32 format, it needs to be converted to RGB
+		cv::Mat rgb;
+		cv::Mat bgra(height, width, CV_8UC4, buffer);
+		cv::cvtColor(bgra, rgb, cv::COLOR_BGRA2RGB);
+		rgb.convertTo(rgb, CV_8UC3);
+		buffer = rgb.data;
+		memcpy(image->data_.data(), buffer, width * height * 3 * sizeof(uint8_t));
+	}
+
+	return image;
+}
+
+class Camera {
+private:
+	bool is_running;
+	char* serial;
+	bool is_master;
+	std::mutex mutex;
+	std::atomic<bool> shouldRun;
+	std::thread captureThread;
+	k4a_image_t xy_table = NULL;
+	k4a_calibration_t calibration;
+	k4a_transformation_t d2cTransformation;
+	k4a_imu_sample_t readIMUSample() {
+		k4a_imu_sample_t sample;
+		k4a_wait_result_t result = k4a_device_get_imu_sample(device, &sample, 0);
+		return sample;
+	}
+	linmath::mat4x4 extrinsicTransform;
+	void streamLoop() {
+		while (shouldRun) {
+			k4a_capture_t capture = nullptr;
+			if (k4a_device_get_capture(device, &capture, K4A_WAIT_INFINITE) == K4A_WAIT_RESULT_SUCCEEDED) {
+				std::lock_guard<std::mutex> lock(mutex);
+				k4a_image_t colorImg = k4a_capture_get_color_image(capture);
+				k4a_image_t depthImg = k4a_capture_get_depth_image(capture);
+
+				data.color_image = make_k4a_image_ptr(colorImg);
+				data.depth_image = make_k4a_image_ptr(depthImg);
+				if (isCallibrationSequence) {
+					k4a_image_t irImg = k4a_capture_get_ir_image(capture);
+					data.ir_image = make_k4a_image_ptr(irImg);
+				}
+				if (colorImg && depthImg) {
+					if (generatePCD) {
+						// Depth to color
+						k4a_image_t transformed_depth_image = NULL;
+						k4a_result_t result2 = k4a_image_create(
+							K4A_IMAGE_FORMAT_DEPTH16,
+							k4a_image_get_width_pixels(colorImg),
+							k4a_image_get_height_pixels(colorImg),
+							k4a_image_get_width_pixels(colorImg) * sizeof(uint16_t),
+							&transformed_depth_image
+						);
+
+						if (K4A_RESULT_SUCCEEDED !=
+							k4a_transformation_depth_image_to_color_camera(
+								d2cTransformation, depthImg, transformed_depth_image)) {
+							std::cerr << "Failed to compute transformed depth image" << std::endl;
+							data.pcd = NULL;
+							data.pcdO3d = NULL;
+						}
+						else {
+							/*k4a_image_t pcd = generatePointCloud(transformed_depth_image);*/
+							/*k4a_image_t pcd = NULL;
+							if (K4A_RESULT_SUCCEEDED != k4a_image_create(K4A_IMAGE_FORMAT_CUSTOM,
+								k4a_image_get_width_pixels(colorImg),
+								k4a_image_get_height_pixels(colorImg),
+								k4a_image_get_width_pixels(colorImg) * 3 * (int)sizeof(int16_t),
+								&pcd))
+							{
+								std::cerr << "Failed to create point cloud image\n" << std::endl;
+							}
+							k4a_transformation_depth_image_to_point_cloud(d2cTransformation, transformed_depth_image, K4A_CALIBRATION_TYPE_COLOR, pcd);
+							data.pcd = make_k4a_image_ptr(pcd);*/
+
+							// Open3d
+							auto depthO3d = CreateOpen3DImageFromK4AImage(transformed_depth_image, true);
+							auto colorO3d = CreateOpen3DImageFromK4AImage(colorImg, false);
+							auto rgbd_image = open3d::geometry::RGBDImage::CreateFromColorAndDepth(
+								*colorO3d, *depthO3d, 1000.0, 10.0, false);
+
+							auto params = calibration.color_camera_calibration.intrinsics.parameters.param;
+							auto intrinsic = open3d::camera::PinholeCameraIntrinsic(
+								k4a_image_get_width_pixels(colorImg), k4a_image_get_height_pixels(colorImg),
+								params.fx, params.fy, params.cx, params.cy
+							);
+							data.pcdO3d = open3d::geometry::PointCloud::CreateFromRGBDImage(
+								*rgbd_image, intrinsic, Eigen::Matrix4d::Identity(), true
+							);
+							data.pcdO3d->Transform(data.extrinsic);
+							data.pcdO3d->Transform(upsideDown);
+							// Open3d
+						}
+						k4a_image_release(transformed_depth_image);
+					}
+					else {
+						data.pcd = nullptr;
+						data.pcdO3d = nullptr;
+					}
+					data.color_timestamp = k4a_image_get_device_timestamp_usec(colorImg);
+					data.color_timestamp_adj = data.color_timestamp - deviceConfig->syncConfig.subordinate_delay_off_master_usec;
+					data.depth_timestamp = k4a_image_get_device_timestamp_usec(depthImg);
+					data.deviceSN = deviceConfig->deviceSN;
+					data.imu = readIMUSample();
+				}
+				// Signal the semaphore once the data is ready
+				if (!ReleaseSemaphore(semaphore, 1, NULL)) {
+					//std::cerr << "ReleaseSemaphore error: " << GetLastError() << std::endl;
+					continue;
+				}
+				k4a_capture_release(capture);
+			}
+			else {
+				std::cerr << "Failed to capture data\n";
+			}
+		}
+	}
+	void create_xy_table(const k4a_calibration_t* calibration)
+	{
+		k4a_float2_t* table_data = (k4a_float2_t*)(void*)k4a_image_get_buffer(xy_table);
+
+		int width = k4a_image_get_width_pixels(xy_table);
+		int height = k4a_image_get_height_pixels(xy_table);
+
+		k4a_float2_t p;
+		k4a_float3_t ray;
+		int valid;
+
+		for (int y = 0, idx = 0; y < height; y++)
+		{
+			p.xy.y = (float)y;
+			for (int x = 0; x < width; x++, idx++)
+			{
+				p.xy.x = (float)x;
+
+				k4a_calibration_2d_to_3d(
+					calibration, &p, 1.f, K4A_CALIBRATION_TYPE_DEPTH, K4A_CALIBRATION_TYPE_DEPTH, &ray, &valid);
+
+				if (valid)
+				{
+					table_data[idx].xy.x = ray.xyz.x;
+					table_data[idx].xy.y = ray.xyz.y;
+				}
+				else
+				{
+					table_data[idx].xy.x = nanf("");
+					table_data[idx].xy.y = nanf("");
+				}
+			}
+		}
+	}
+	k4a_image_t generatePointCloud(k4a_image_t depth_image) {
+		k4a_image_t point_cloud = nullptr;
+		auto result = k4a_image_create(K4A_IMAGE_FORMAT_CUSTOM,
+			k4a_image_get_width_pixels(depth_image),
+			k4a_image_get_height_pixels(depth_image),
+			k4a_image_get_width_pixels(depth_image) * static_cast<int>(sizeof(k4a_float3_t)),
+			&point_cloud);
+		
+		if (result != K4A_RESULT_SUCCEEDED)
+		{
+			std::cerr << "Failed to create point_cloud image" << std::endl;
+			point_cloud = nullptr;
+		}
+		if (xy_table != nullptr && point_cloud != nullptr) {
+				int width = k4a_image_get_width_pixels(depth_image);
+				int height = k4a_image_get_height_pixels(depth_image);
+
+				uint16_t* depth_data = (uint16_t*)(void*)k4a_image_get_buffer(depth_image);
+				k4a_float2_t* xy_table_data = (k4a_float2_t*)(void*)k4a_image_get_buffer(xy_table);
+				k4a_float3_t* point_cloud_data = (k4a_float3_t*)(void*)k4a_image_get_buffer(point_cloud);
+
+				for (int i = 0; i < width * height; i++)
+				{
+				    if (depth_data[i] != 0 && !isnan(xy_table_data[i].xy.x) && !isnan(xy_table_data[i].xy.y))
+				    {
+						point_cloud_data[i].xyz.x = (xy_table_data[i].xy.x * (float)depth_data[i]);
+						point_cloud_data[i].xyz.y = (xy_table_data[i].xy.y * (float)depth_data[i]);
+						point_cloud_data[i].xyz.z = ((float)depth_data[i]);
+						
+						// Apply the transformation
+						linmath::vec4 point = { point_cloud_data[i].xyz.x, point_cloud_data[i].xyz.y, point_cloud_data[i].xyz.z, 1.0f };
+						linmath::vec4 transformed_point;
+						linmath::mat4x4_mul_vec4(transformed_point, extrinsicTransform, point);
+
+						// Vertex positions are in millimeters, but everything else is in meters, so we need to convert
+						point_cloud_data[i].xyz.x = transformed_point[0] / 1000.f;
+						point_cloud_data[i].xyz.y = transformed_point[1] / 1000.f;
+						point_cloud_data[i].xyz.z = transformed_point[2] / 1000.f;
+
+						// OpenGL and K4A have different conventions on which direction is positive -
+						// we need to flip the X coordinate.
+						// point_cloud_data[i].xyz.x *= -1;
+				    }
+				    else
+				    {
+				        point_cloud_data[i].xyz.x = nanf("");
+				        point_cloud_data[i].xyz.y = nanf("");
+				        point_cloud_data[i].xyz.z = nanf("");
+				    }
+				}
+		}
+		return point_cloud;
+	}
+public:
+	std::shared_ptr <DeviceConfigInfo> deviceConfig;
+	CaptureData data = { nullptr, nullptr, 0, 0 };
+	static HANDLE semaphore; // Handle for the semaphore
+	k4a_device_t device;
+	bool isCallibrationSequence;
+	bool generatePCD;
+	k4a_device_configuration_t config;
+	Eigen::Matrix4d upsideDown;
+	Camera(uint32_t device_id, std::vector<std::shared_ptr<DeviceConfigInfo>> deviceConfigList, bool isCallibrationCapture, bool generatePointCloud, std::string extrinsicsPath) : device(nullptr), is_running(false), is_master(false), isCallibrationSequence(false), generatePCD(false){
+		if (K4A_FAILED(k4a_device_open(device_id, &device))) {
+			std::cerr << "Failed to open k4a device!\n";
+			throw std::runtime_error("Failed to open device");
+		}
+
+		// Get the size of the serial number
+		size_t serial_size = 0;
+		k4a_device_get_serialnum(device, NULL, &serial_size);
+		serial = new char[serial_size]();
+		k4a_device_get_serialnum(device, serial, &serial_size);
+
+		// Compare the serial numbers and get the config
+		config = K4A_DEVICE_CONFIG_INIT_DISABLE_ALL;
+		for (auto& dev : deviceConfigList) {
+			if (dev->deviceSN == std::string(serial)) {
+				deviceConfig = dev;
+			}
+		}
+
+		// Load the config if found
+		if (deviceConfig->deviceSN != "") {
+			// Check to see if the camera is a master or subordinate
+			is_master = deviceConfig->syncConfig.wired_sync_mode == K4A_WIRED_SYNC_MODE_MASTER;
+			std::cout << "===========================================\n"
+				<< "Starting: " << deviceConfig->name << "@" << deviceConfig->ip << ":" << deviceConfig->deviceSN << ":\n"
+				<< "color_format: " << deviceConfig->syncConfig.color_format << "\n"
+				<< "color_resolution: " << deviceConfig->syncConfig.color_resolution << "\n"
+				<< "camera_fps: " << deviceConfig->syncConfig.camera_fps << "\n"
+				<< "synchronized_images_only: " << deviceConfig->syncConfig.synchronized_images_only << "\n"
+				<< "wired_sync_mode: " << deviceConfig->syncConfig.wired_sync_mode << "\n"
+				<< "depth_delay_off_color_usec: " << deviceConfig->syncConfig.depth_delay_off_color_usec << "\n"
+				<< "subordinate_delay_off_master_usec: " << deviceConfig->syncConfig.subordinate_delay_off_master_usec << "\n"
+				<< "disable_streaming_indicator: " << deviceConfig->syncConfig.disable_streaming_indicator << "\n"
+				<< "depth_mode: " << deviceConfig->syncConfig.depth_mode
+				<< "\n" << serial << " is " << (is_master ? "Master\n" : "Subordinate or Standalone\n");
+			// Start the camera
+			if (K4A_FAILED(k4a_device_start_cameras(device, &deviceConfig->syncConfig))) {
+				std::cerr << "Failed to start cameras!\n";
+				k4a_device_close(device);
+				throw std::runtime_error("Failed to start camera");
+			}
+			if (K4A_FAILED(k4a_device_start_imu(device))) {
+				std::cerr << "Failed to start camera IMU!\n";
+				k4a_device_close(device);
+				throw std::runtime_error("Failed to start camera IMU");
+			}
+
+			// PCD stream setup
+			if (K4A_RESULT_SUCCEEDED !=
+				k4a_device_get_calibration(device, deviceConfig->syncConfig.depth_mode, deviceConfig->syncConfig.color_resolution, &calibration))
+			{
+				printf("Failed to get calibration\n");
+			}
+			d2cTransformation = k4a_transformation_create(&calibration);
+			std::cout << "XY table generating... ";
+			k4a_result_t result = k4a_image_create(K4A_IMAGE_FORMAT_CUSTOM,
+				calibration.color_camera_calibration.resolution_width,
+				calibration.color_camera_calibration.resolution_height,
+				calibration.color_camera_calibration.resolution_width * static_cast<int>(sizeof(k4a_float2_t)),
+				&xy_table);
+
+			if (result != K4A_RESULT_SUCCEEDED)
+			{
+				std::cerr << "Failed to create xy_table image" << std::endl;
+				xy_table = nullptr;
+			}
+			else
+			{
+				// Initialise the xy table and create a point cloud
+				create_xy_table(&calibration);
+			}
+			generatePCD = generatePointCloud;
+			// PCD stream setup
+
+			// Extrinsics
+			get_transformation_matrix(extrinsicsPath, deviceConfig->deviceSN.c_str(), extrinsicTransform);
+			for (int i = 0; i < 4; i++)
+				for (int j = 0; j < 4; j++)
+					data.extrinsic(i, j) = extrinsicTransform[i][j];
+			// Extrinsics
+			upsideDown << 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1;
+			std::cout << "==================DONE=====================\n" << std::endl;
+			is_running = true;
+			isCallibrationSequence = isCallibrationCapture;
+		}
+		else {
+			std::cerr << "No compatible configuration found for device: " << serial << std::endl;
+		}
+	}
+	static void setSemaphore(HANDLE sem) {
+		semaphore = sem;
+	}
+	CaptureData getLatestCapture() {
+		std::lock_guard<std::mutex> lock(mutex);
+		return data;
+	}
+
+	void startCapture() {
+		std::cout << deviceConfig->deviceSN << " started capturing." << std::endl;
+		shouldRun = true;
+		captureThread = std::thread(&Camera::streamLoop, this);
+	}
+
+	cJSON* cameraCalibration(k4a_calibration_camera_t calib) {
+		cJSON* intrinsic;
+		auto param = calib.intrinsics.parameters.param;
+		intrinsic = cJSON_CreateObject();
+		cJSON_AddItemToObject(intrinsic, "fx",
+			cJSON_CreateString(std::to_string(param.fx).c_str()));
+		cJSON_AddItemToObject(intrinsic, "fy",
+			cJSON_CreateString(std::to_string(param.fy).c_str()));
+		cJSON_AddItemToObject(intrinsic, "cx",
+			cJSON_CreateString(std::to_string(param.cx).c_str()));
+		cJSON_AddItemToObject(intrinsic, "cy",
+			cJSON_CreateString(std::to_string(param.cy).c_str()));
+		cJSON_AddItemToObject(intrinsic, "width",
+			cJSON_CreateString(std::to_string(calib.resolution_width).c_str()));
+		cJSON_AddItemToObject(intrinsic, "height",
+			cJSON_CreateString(std::to_string(calib.resolution_height).c_str()));
+		cJSON_AddItemToObject(intrinsic, "k1",
+			cJSON_CreateString(std::to_string(param.k1).c_str()));
+		cJSON_AddItemToObject(intrinsic, "k2",
+			cJSON_CreateString(std::to_string(param.k2).c_str()));
+		cJSON_AddItemToObject(intrinsic, "k3",
+			cJSON_CreateString(std::to_string(param.k3).c_str()));
+		cJSON_AddItemToObject(intrinsic, "k4",
+			cJSON_CreateString(std::to_string(param.k4).c_str()));
+		cJSON_AddItemToObject(intrinsic, "k5",
+			cJSON_CreateString(std::to_string(param.k5).c_str()));
+		cJSON_AddItemToObject(intrinsic, "k6",
+			cJSON_CreateString(std::to_string(param.k6).c_str()));
+		cJSON_AddItemToObject(intrinsic, "p1",
+			cJSON_CreateString(std::to_string(param.p1).c_str()));
+		cJSON_AddItemToObject(intrinsic, "p2",
+			cJSON_CreateString(std::to_string(param.p2).c_str()));
+		cJSON_AddItemToObject(intrinsic, "codx",
+			cJSON_CreateString(std::to_string(param.codx).c_str()));
+		cJSON_AddItemToObject(intrinsic, "cody",
+			cJSON_CreateString(std::to_string(param.cody).c_str()));
+		cJSON_AddItemToObject(intrinsic, "metric_radius",
+			cJSON_CreateString(std::to_string(param.metric_radius).c_str()));
+		return intrinsic;
+	}
+
+	cJSON* callibrationJson() {
+		k4a_calibration_t calib;
+		k4a_device_get_calibration(device, deviceConfig->syncConfig.depth_mode, deviceConfig->syncConfig.color_resolution, &calib);
+		cJSON* intrinsic;
+		intrinsic = cJSON_CreateObject();
+		cJSON_AddItemToObject(intrinsic, "color", cameraCalibration(calib.color_camera_calibration));
+		cJSON_AddItemToObject(intrinsic, "depth", cameraCalibration(calib.depth_camera_calibration));
+		return intrinsic;
+	}
+	~Camera() {
+		shouldRun = false;
+		if (captureThread.joinable()) {
+			captureThread.join();
+		}
+		std::cout << "Closing: " << serial << std::endl;
+		if (device) {
+			k4a_device_stop_imu(device);
+			k4a_device_stop_cameras(device);
+			k4a_device_close(device);
+			device = nullptr;
+		}
+		delete[] serial;
+	}
+};

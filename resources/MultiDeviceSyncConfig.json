@@ -1,0 +1,86 @@
+{
+  "version": "1.0.0",
+  "configTime": "2023/01/01",
+  "devices": [
+    {
+      "sn": "CL2AA31002M",
+      "ip": "192.168.1.2",
+      "name": "sub-1",
+      "syncConfig": {
+        "color_format": "K4A_IMAGE_FORMAT_COLOR_BGRA32",
+        "color_resolution": "K4A_COLOR_RESOLUTION_960P",
+        "camera_fps": "K4A_FRAMES_PER_SECOND_5",
+        "synchronized_images_only": true,
+        "wired_sync_mode": "K4A_WIRED_SYNC_MODE_SUBORDINATE",
+        "depth_delay_off_color_usec": 0,
+        "subordinate_delay_off_master_usec": 320,
+        "disable_streaming_indicator": false,
+        "depth_mode": "K4A_DEPTH_MODE_NFOV_UNBINNED"
+      }
+    },
+    {
+      "sn": "CL2AA310043",
+      "ip": "192.168.1.3",
+      "name": "sub-2",
+      "syncConfig": {
+        "color_format": "K4A_IMAGE_FORMAT_COLOR_BGRA32",
+        "color_resolution": "K4A_COLOR_RESOLUTION_960P",
+        "camera_fps": "K4A_FRAMES_PER_SECOND_5",
+        "synchronized_images_only": true,
+        "wired_sync_mode": "K4A_WIRED_SYNC_MODE_SUBORDINATE",
+        "depth_delay_off_color_usec": 0,
+        "subordinate_delay_off_master_usec": 160,
+        "disable_streaming_indicator": false,
+        "depth_mode": "K4A_DEPTH_MODE_NFOV_UNBINNED"
+      }
+    },
+    {
+      "sn": "CL2AA31004W",
+      "ip": "192.168.1.4",
+      "name": "primary",
+      "syncConfig": {
+        "color_format": "K4A_IMAGE_FORMAT_COLOR_BGRA32",
+        "color_resolution": "K4A_COLOR_RESOLUTION_960P",
+        "camera_fps": "K4A_FRAMES_PER_SECOND_5",
+        "synchronized_images_only": true,
+        "wired_sync_mode": "K4A_WIRED_SYNC_MODE_MASTER",
+        "depth_delay_off_color_usec": 0,
+        "subordinate_delay_off_master_usec": 0,
+        "disable_streaming_indicator": false,
+        "depth_mode": "K4A_DEPTH_MODE_NFOV_UNBINNED"
+      }
+    },
+    {
+      "sn": "CL2T441003M",
+      "ip": "192.168.1.5",
+      "name": "sub-4",
+      "syncConfig": {
+        "color_format": "K4A_IMAGE_FORMAT_COLOR_BGRA32",
+        "color_resolution": "K4A_COLOR_RESOLUTION_960P",
+        "camera_fps": "K4A_FRAMES_PER_SECOND_5",
+        "synchronized_images_only": true,
+        "wired_sync_mode": "K4A_WIRED_SYNC_MODE_SUBORDINATE",
+        "depth_delay_off_color_usec": 0,
+        "subordinate_delay_off_master_usec": 640,
+        "disable_streaming_indicator": false,
+        "depth_mode": "K4A_DEPTH_MODE_NFOV_UNBINNED"
+      }
+    },
+    {
+      "sn": "CL2T441008B",
+      "ip": "192.168.1.6",
+      "name": "sub-3",
+      "syncConfig": {
+        "color_format": "K4A_IMAGE_FORMAT_COLOR_BGRA32",
+        "color_resolution": "K4A_COLOR_RESOLUTION_960P",
+        "camera_fps": "K4A_FRAMES_PER_SECOND_5",
+        "synchronized_images_only": true,
+        "wired_sync_mode": "K4A_WIRED_SYNC_MODE_SUBORDINATE",
+        "depth_delay_off_color_usec": 0,
+        "subordinate_delay_off_master_usec": 480,
+        "disable_streaming_indicator": false,
+        "depth_mode": "K4A_DEPTH_MODE_NFOV_UNBINNED"
+      }
+    }
+  ]
+}
