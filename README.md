@@ -1,4 +1,5 @@
 # BVSIPCam
+![BVSIPCam point cloud output](python/screenshot_000001.png)
 
 A Windows-native Azure Kinect recording and decoder toolchain.
 
